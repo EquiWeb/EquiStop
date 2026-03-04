@@ -1,20 +1,43 @@
-# EquiStop: Lightweight model for putting a stop to LLM SLOP
-Initial concept based on this reddit post by N8Karma[https://www.reddit.com/r/LocalLLaMA/comments/1qd88v2/i_trained_a_model_to_unslop_ai_prose/]
+# EquiSlop
 
-Plan:
-15M Param Transformer
-Data pipeline:
-Slop Text->Clean text target parired data
-Dataset-Project Gutenberg, chunked into 512 token segments
-Generate slop with Qwen, ingest sample of book, prompt- "Rewrite the following text <text>, ellaborate on the original contents, make it easier for a potential reader to understand, improve overall quality"(Great thing about LLM is that generative outputs are basically all slop)
-^Depending on results this might need to be iterated to increase the slop factor
-Save as JSONL {"slop": "<qwen_output>", "clean": "<original_text>"}
+Lightweight model for detecting LLM-generated "slop" text.
 
-Model Config: 
-n_layer: 6
-n_head: 6
-n_embd: 384
-block_size: 256 (Keep context short to fit in RAM and train faster)
-batch_size: 16-32 (Depending on RAM usage)
+## Architecture
 
+- **Model**: Small LSTM classifier (~2-4M params) or 1D CNN
+- **Reasoning**: Binary classification doesn't need transformer attention. LSTM/CNN is faster
+  on CPU/Mobile and easier to export to CoreML for browser inference.
+- **Framework**: Rust with `candle` for training, CoreML export for inference
 
+## Project Structure
+
+```
+equislop/
+├── Cargo.toml
+├── src/
+│   ├── main.rs          # Entry point, CLI
+│   ├── model.rs         # Model definition (LSTM/CNN)
+│   ├── trainer.rs       # Training loop
+│   ├── dataset.rs       # Data loading (JSONL)
+│   └── export.rs        # CoreML export
+├── data/
+│   ├── train.jsonl      # Training data
+│   └── val.jsonl        # Validation data
+└── notebooks/           # EDA and analysis
+```
+
+## Data Format
+
+```jsonl
+{"slop": "text to classify as slop", "clean": "clean text"}
+```
+
+## Quick Start
+
+```bash
+# Train
+cargo run --release -- train --data data/train.jsonl --epochs 10
+
+# Export to CoreML
+cargo run --release -- export --model-path model.safetensors --output model.mlmodel
+```
