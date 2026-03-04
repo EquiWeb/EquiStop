@@ -1,0 +1,134 @@
+//! Model definitions for EquiSlop (Candle v0.9 compliant)
+
+use candle_core::{Tensor, Result, Module};
+use candle_nn::{rnn, Conv1d, Linear, Dropout, Embedding, VarBuilder};
+
+pub const VOCAB_SIZE: usize = 50000;
+pub const EMBED_DIM: usize = 128;
+pub const HIDDEN_DIM: usize = 256;
+pub const MAX_LEN: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct ModelConfig {
+    pub vocab_size: usize,
+    pub embed_dim: usize,
+    pub hidden_dim: usize,
+    pub num_layers: usize,
+    pub dropout: f32,
+    pub model_type: ModelType,
+}
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            vocab_size: VOCAB_SIZE,
+            embed_dim: EMBED_DIM,
+            hidden_dim: HIDDEN_DIM,
+            num_layers: 2,
+            dropout: 0.2,
+            model_type: ModelType::Lstm,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModelType {
+    Lstm,
+    Cnn,
+}
+
+pub struct LstmClassifier {
+    embedding: Embedding,
+    lstm: rnn::Lstm,
+    dropout: Dropout,
+    linear: Linear,
+}
+impl LstmClassifier {
+    pub fn new(vs: VarBuilder, config: &ModelConfig) -> Result<Self> {
+        let embedding = Embedding::new(config.vocab_size, config.embed_dim, vs.clone())?;
+        let lstm_cfg = rnn::LSTMConfig {
+            input_size: config.embed_dim,
+            hidden_size: config.hidden_dim,
+            num_layers: config.num_layers,
+            ..Default::default()
+        };
+        let lstm = rnn::Lstm::new(&lstm_cfg, vs.clone())?;
+        let dropout = Dropout::new(config.dropout);
+        let linear = Linear::new(config.hidden_dim, 1, vs.clone())?;
+        Ok(Self {
+            embedding,
+            lstm,
+            dropout,
+            linear,
+        })
+    }
+    pub fn forward(&self, xs: &Tensor, train: bool) -> Result<Tensor> {
+        let embeds = self.embedding.forward_t(xs, train)?;
+        let (output, _) = self.lstm.forward(&embeds)?;
+        let seq_len = xs.shape()[0];
+        let last_hidden = output.i(seq_len - 1)?;
+        let dropped = self.dropout.forward_t(&last_hidden, train)?;
+        let logits = self.linear.forward_t(&dropped, train)?;
+        logits.squeeze(1)
+    }
+}
+
+pub struct CnnClassifier {
+    embedding: Embedding,
+    conv1: Conv1d,
+    conv2: Conv1d,
+    conv3: Conv1d,
+    dropout: Dropout,
+    linear: Linear,
+}
+impl CnnClassifier {
+    pub fn new(vs: VarBuilder, config: &ModelConfig) -> Result<Self> {
+        let embedding = Embedding::new(config.vocab_size, config.embed_dim, vs.clone())?;
+        let conv1 = Conv1d::new(config.embed_dim, config.hidden_dim, 3, 1, vs.clone())?;
+        let conv2 = Conv1d::new(config.embed_dim, config.hidden_dim, 4, 1, vs.clone())?;
+        let conv3 = Conv1d::new(config.embed_dim, config.hidden_dim, 5, 1, vs.clone())?;
+        let dropout = Dropout::new(config.dropout);
+        let linear = Linear::new(config.hidden_dim * 3, 1, vs.clone())?;
+        Ok(Self {
+            embedding,
+            conv1,
+            conv2,
+            conv3,
+            dropout,
+            linear,
+        })
+    }
+    pub fn forward(&self, xs: &Tensor, train: bool) -> Result<Tensor> {
+        let embeds = self.embedding.forward_t(xs, train)?;
+        let embeds = embeds.permute(&[1, 2, 0])?;
+        let h1 = self.apply_conv(&embeds, &self.conv1, train)?;
+        let h2 = self.apply_conv(&embeds, &self.conv2, train)?;
+        let h3 = self.apply_conv(&embeds, &self.conv3, train)?;
+        let concat = Tensor::cat(&[&h1, &h2, &h3], 1)?;
+        let dropped = self.dropout.forward_t(&concat, train)?;
+        let logits = self.linear.forward_t(&dropped, train)?;
+        logits.squeeze(1)
+    }
+    fn apply_conv(&self, x: &Tensor, conv: &Conv1d, train: bool) -> Result<Tensor> {
+        let conv_out = conv.forward_t(x, train)?;
+        let pooled = conv_out.amax(2)?;
+        Ok(pooled)
+    }
+}
+
+pub enum Classifier {
+    Lstm(LstmClassifier),
+    Cnn(CnnClassifier),
+}
+impl Classifier {
+    pub fn new(vs: VarBuilder, config: &ModelConfig) -> Result<Self> {
+        match config.model_type {
+            ModelType::Lstm => Ok(Classifier::Lstm(LstmClassifier::new(vs, config)?)),
+            ModelType::Cnn => Ok(Classifier::Cnn(CnnClassifier::new(vs, config)?)),
+        }
+    }
+    pub fn forward(&self, xs: &Tensor, train: bool) -> Result<Tensor> {
+        match self {
+            Classifier::Lstm(m) => m.forward(xs, train),
+            Classifier::Cnn(m) => m.forward(xs, train),
+        }
+    }
+}
