@@ -1,0 +1,29 @@
+# Rust/Cargo
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# IDE/editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*.bak
+*.tmp
+
+# Mac system
+.DS_Store
+._*
+
+# Output/data
+*.jsonl
+chunk-one.txt
+chunks.txt
+
+# Misc
+*.log
+*.out
+*.bin
+*.d
+**/bin/
+README.old.md
